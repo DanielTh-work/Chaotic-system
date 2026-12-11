@@ -5,15 +5,7 @@ import numpy as np
 
 
 def generate_sbox(bitstream):
-    """
-    Generate a 256-entry bijective S-box.
-
-    Input:
-        2048 binary values.
-
-    Output:
-        A permutation of integers 0..255.
-    """
+    """Generate a 256-entry bijective S-box."""
 
     bits = np.asarray(bitstream, dtype=np.uint8).reshape(-1)
 
@@ -25,20 +17,16 @@ def generate_sbox(bitstream):
     if not np.all((bits == 0) | (bits == 1)):
         raise ValueError("Bitstream must contain only 0 and 1")
 
-    # Convert each group of 8 bits into one selection value.
     groups = bits.reshape(256, 8)
 
     powers = 2 ** np.arange(7, -1, -1)
     selection_values = groups @ powers
 
-    # Initially, all byte values are available.
     available = list(range(256))
     sbox = np.empty(256, dtype=np.uint8)
 
-    # Select and remove one value per iteration.
     for i in range(256):
         selected_index = int(selection_values[i]) % len(available)
-
         sbox[i] = available.pop(selected_index)
 
     return sbox
@@ -50,7 +38,7 @@ def inverse_sbox(sbox):
     sbox = np.asarray(sbox, dtype=np.uint8).reshape(-1)
 
     if not validate_sbox(sbox):
-        raise ValueError("Invalid S-box: values must be a permutation of 0..255")
+        raise ValueError("Invalid S-box")
 
     inverse = np.empty(256, dtype=np.uint8)
     inverse[sbox] = np.arange(256, dtype=np.uint8)
@@ -59,7 +47,7 @@ def inverse_sbox(sbox):
 
 
 def validate_sbox(sbox):
-    """Check that the S-box contains every byte value exactly once."""
+    """Check that the S-box is a permutation of 0..255."""
 
     sbox = np.asarray(sbox).reshape(-1)
 
@@ -70,13 +58,13 @@ def validate_sbox(sbox):
 
 
 def generate_sboxes(bitstreams):
-    """
-    Generate the three S-boxes from three separate chaotic bitstreams.
+    """Generate three S-boxes from three chaotic bitstreams."""
 
-    Expected keys: 5D, 8D, 10D
-    """
-
-    required = ("5D", "8D", "10D")
+    required = (
+        "4D_LORENZ",
+        "4D_ROSSLER",
+        "4D_CHEN",
+    )
 
     result = {}
 
@@ -90,8 +78,6 @@ def generate_sboxes(bitstreams):
 
 
 if __name__ == "__main__":
-    # Test the S-box algorithm independently.
-    # These random bits are for testing only, not encryption.
 
     rng = np.random.default_rng(42)
 
@@ -107,5 +93,4 @@ if __name__ == "__main__":
 
     print("Valid S-box:", validate_sbox(test_sbox))
     print("Unique entries:", len(np.unique(test_sbox)))
-    print("First 16 entries:", test_sbox[:16])
     print("Inverse test:", np.array_equal(original, recovered))

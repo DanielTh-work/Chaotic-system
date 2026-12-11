@@ -7,8 +7,7 @@ from PIL import Image
 from .keys import generate_key, generate_sbox_bitstream
 from .sboxes import generate_sboxes, inverse_sbox
 
-
-LAYER_ORDER = ("5D", "8D", "10D")
+LAYER_ORDER = ("4D_LORENZ", "4D_ROSSLER", "4D_CHEN")
 
 
 def _create_sboxes(transient_steps=0):
