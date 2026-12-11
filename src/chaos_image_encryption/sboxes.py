@@ -3,6 +3,8 @@
 
 import numpy as np
 
+from .key_material import AESCTRStream
+
 
 def generate_sbox(bitstream):
     """Generate a 256-entry bijective S-box."""
@@ -29,6 +31,41 @@ def generate_sbox(bitstream):
         selected_index = int(selection_values[i]) % len(available)
         sbox[i] = available.pop(selected_index)
 
+    return sbox
+
+
+def generate_keyed_sbox(bitstream, sbox_key):
+    """Build a deterministic keyed permutation, mixed with chaotic bits."""
+    bits = np.asarray(bitstream, dtype=np.uint8).reshape(-1)
+    if bits.size != 2048 or not np.all((bits == 0) | (bits == 1)):
+        raise ValueError("Keyed S-box generation requires 2048 binary values")
+    if len(sbox_key) != 32:
+        raise ValueError("S-box key must be 256 bits")
+
+    # AES-CTR supplies the shuffle words; the fixed chaotic bitstream masks
+    # each word without changing the system's initial state or trajectory.
+    chaotic_bytes = np.packbits(bits)
+    random_stream = AESCTRStream(sbox_key, bytes(16))
+    available = list(range(256))
+    sbox = np.empty(256, dtype=np.uint8)
+    draw = 0
+
+    for i in range(255, 0, -1):
+        span = i + 1
+        limit = (1 << 32) - ((1 << 32) % span)
+        while True:
+            random_word = int.from_bytes(random_stream.read(4), "big")
+            chaos_byte = int(chaotic_bytes[draw % chaotic_bytes.size])
+            draw += 1
+            chaos_word = int.from_bytes(bytes([chaos_byte]) * 4, "big")
+            candidate = random_word ^ chaos_word
+            if candidate < limit:
+                break
+
+        selected = candidate % span
+        sbox[i] = available.pop(selected)
+
+    sbox[0] = available[0]
     return sbox
 
 

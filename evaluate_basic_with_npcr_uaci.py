@@ -1,15 +1,20 @@
 
 import argparse
 import csv
+from getpass import getpass
 import os
-import sys
-import subprocess
-import tempfile
+import secrets
 
 import numpy as np
 import matplotlib.pyplot as plt
 from PIL import Image
 from skimage.metrics import structural_similarity
+from chaos_image_encryption.image_cipher import _encrypt_array_with_nonce
+from chaos_image_encryption.key_material import (
+    NONCE_BYTES,
+    validate_master_key,
+    verify_authentication,
+)
 
 
 # --------------------------------------------------
@@ -302,89 +307,64 @@ def calculate_uaci(cipher1, cipher2):
     return 100.0 * np.mean(difference) / 255.0
 
 
-def encrypt_with_project(main_script, input_path, output_path, transient, scale):
+def run_npcr_uaci_test(original, master_key, transient=0, scale=1e8, seed=42):
     """
-    Run the project's existing encryption CLI.
-    Supports the common argparse layouts with options after or before the subcommand.
+    Change one RGB component, then encrypt both images using the same key,
+    nonce, and settings through the regular array encryption pipeline.
     """
-    common = [
-        sys.executable, main_script, "encrypt",
-        input_path, output_path,
-        "--transient", str(transient),
-        "--scale", str(scale),
-    ]
-    result = subprocess.run(common, capture_output=True, text=True)
+    master_key = validate_master_key(master_key)
+    if original.ndim != 3 or original.shape[2] != 3 or original.size == 0:
+        raise ValueError("Expected a non-empty RGB image")
 
-    if result.returncode != 0:
-        alternate = [
-            sys.executable, main_script,
-            "--transient", str(transient),
-            "--scale", str(scale),
-            "encrypt", input_path, output_path,
-        ]
-        result = subprocess.run(alternate, capture_output=True, text=True)
+    modified = original.copy()
+    rng = np.random.default_rng(seed)
+    y = int(rng.integers(0, original.shape[0]))
+    x = int(rng.integers(0, original.shape[1]))
+    channel = int(rng.integers(0, 3))
+    modified[y, x, channel] = (int(modified[y, x, channel]) + 1) % 256
 
-    if result.returncode != 0:
-        raise RuntimeError(
-            "The project encryption command failed.\n"
-            f"Command output:\n{result.stdout}\n{result.stderr}\n"
-            "Check --main-script and the placement/names of the CLI options."
-        )
+    # Same nonce override is internal to controlled evaluation. Never use this
+    # override for ordinary encryption; normal calls generate a fresh nonce.
+    nonce = secrets.token_bytes(NONCE_BYTES)
+    print("\nPLAINTEXT SENSITIVITY TEST - CONTROLLED SAME-NONCE MODE")
+    print("-------------------------------------------------------")
+    print("Both test encryptions use the same validated master key and nonce.")
+    print(f"Experiment nonce (hex): {nonce.hex()}")
+
+    cipher_a, metadata_a = _encrypt_array_with_nonce(
+        original, master_key, nonce, transient_steps=transient, scale=scale
+    )
+    cipher_b, metadata_b = _encrypt_array_with_nonce(
+        modified, master_key, nonce, transient_steps=transient, scale=scale
+    )
+
+    # Confirm the encryption API authenticated precisely the requested nonce
+    # and key for both ciphertexts before accepting their measurements.
+    if metadata_a["nonce"] != nonce.hex() or metadata_b["nonce"] != nonce.hex():
+        raise RuntimeError("Controlled evaluation did not use the requested nonce")
+    verify_authentication(master_key, metadata_a, cipher_a)
+    verify_authentication(master_key, metadata_b, cipher_b)
+    if cipher_a.shape != cipher_b.shape:
+        raise ValueError("The two generated ciphertexts have different dimensions.")
+
+    npcr = calculate_npcr(cipher_a, cipher_b)
+    uaci = calculate_uaci(cipher_a, cipher_b)
+
+    print(f"Modified plaintext pixel: row={y}, column={x}, channel={channel}")
+    print("Modification: increased one RGB component by 1 (modulo 256)")
+    print("Master key: same validated 256-bit key for both encryptions")
+    print("Nonce: verified identical in both authenticated ciphertext metadata")
+    print(f"NPCR: {npcr:.6f}%")
+    print(f"UACI: {uaci:.6f}%")
+    return npcr, uaci
 
 
-def run_npcr_uaci_test(original, supplied_encrypted, main_script,
-                       transient=0, scale=1e8, seed=42):
-    """
-    Change one RGB component of one plaintext pixel by one intensity level,
-    encrypt both plaintexts with the same deterministic project settings,
-    then compare their ciphertexts.
-    """
-    with tempfile.TemporaryDirectory() as temp_dir:
-        temp_dir = os.path.abspath(temp_dir)
-        plain_a = os.path.join(temp_dir, "plain_original.png")
-        plain_b = os.path.join(temp_dir, "plain_modified.png")
-        cipher_a_path = os.path.join(temp_dir, "cipher_original.png")
-        cipher_b_path = os.path.join(temp_dir, "cipher_modified.png")
-
-        Image.fromarray(original, mode="RGB").save(plain_a)
-
-        modified = original.copy()
-        rng = np.random.default_rng(seed)
-        y = int(rng.integers(0, original.shape[0]))
-        x = int(rng.integers(0, original.shape[1]))
-        channel = int(rng.integers(0, 3))
-        modified[y, x, channel] = (int(modified[y, x, channel]) + 1) % 256
-        Image.fromarray(modified, mode="RGB").save(plain_b)
-
-        encrypt_with_project(main_script, plain_a, cipher_a_path, transient, scale)
-        encrypt_with_project(main_script, plain_b, cipher_b_path, transient, scale)
-
-        cipher_a = load_image(cipher_a_path)
-        cipher_b = load_image(cipher_b_path)
-
-        if cipher_a.shape != cipher_b.shape:
-            raise ValueError("The two generated ciphertexts have different dimensions.")
-
-        same_as_supplied = (
-            cipher_a.shape == supplied_encrypted.shape
-            and np.array_equal(cipher_a, supplied_encrypted)
-        )
-
-        npcr = calculate_npcr(cipher_a, cipher_b)
-        uaci = calculate_uaci(cipher_a, cipher_b)
-
-        print("\nPLAINTEXT SENSITIVITY TEST")
-        print("------------------------------")
-        print(f"Modified plaintext pixel: row={y}, column={x}, channel={channel}")
-        print("Modification: increased one RGB component by 1 (modulo 256)")
-        print(f"Regenerated baseline ciphertext matches supplied encrypted image: {same_as_supplied}")
-        if not same_as_supplied:
-            print("WARNING: The regenerated baseline differs from the supplied ciphertext.")
-            print("NPCR/UACI below are calculated from the two ciphertexts generated in this test.")
-        print(f"NPCR: {npcr:.6f}%")
-        print(f"UACI: {uaci:.6f}%")
-
-        return npcr, uaci
+def read_master_key(key_argument=None):
+    """Read or accept the experiment key exactly once, validating its format."""
+    supplied = key_argument if key_argument is not None else getpass(
+        "Master key (64 hex chars): "
+    )
+    return validate_master_key(supplied)
 
 
 
@@ -409,14 +389,15 @@ def main():
     )
 
     parser.add_argument(
-        "--main-script",
-        default="main.py",
-        help="Path to the project's main.py encryption CLI (run from project root by default)",
+        "--key",
+        help="64-character hexadecimal master key; omit to enter it without echo",
     )
     parser.add_argument("--transient", type=int, default=0)
     parser.add_argument("--scale", type=float, default=1e8)
 
     args = parser.parse_args()
+
+    master_key = read_master_key(args.key)
 
     os.makedirs(args.output, exist_ok=True)
 
@@ -436,8 +417,7 @@ def main():
 
     npcr, uaci = run_npcr_uaci_test(
         original,
-        encrypted,
-        args.main_script,
+        master_key,
         transient=args.transient,
         scale=args.scale,
     )
